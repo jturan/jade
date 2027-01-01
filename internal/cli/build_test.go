@@ -13,7 +13,44 @@ import (
 	"github.com/jturan/jade/internal/build"
 	"github.com/jturan/jade/internal/config"
 	"github.com/jturan/jade/internal/runner"
+	"github.com/jturan/jade/internal/state"
 )
+
+func TestNothingReady(t *testing.T) {
+	open := func(n int, status state.Status) state.Issue {
+		return state.Issue{Number: n, State: "OPEN", Labels: []state.Label{{Name: string(status)}}}
+	}
+	waiting := open(10, state.StatusReady)
+	waiting.Body = "```yaml jade\nunit: 1\ndepends_on: [30]\n```"
+	review := open(30, state.StatusReview)
+	blocked := open(20, state.StatusBlocked)
+	closed := state.Issue{Number: 5, State: "closed"}
+
+	for _, tt := range []struct {
+		name   string
+		issues []state.Issue
+		want   string
+	}{
+		{"missing dependency", []state.Issue{waiting}, "nothing is ready — every open unit is waiting on a dependency"},
+		{"review", []state.Issue{review}, "nothing to build — #30 is in review"},
+		{"blocked", []state.Issue{blocked}, "nothing to build — #20 is blocked"},
+		{"closed", []state.Issue{closed}, "nothing to build — every unit is closed"},
+		{"mixed", []state.Issue{review, closed, blocked, waiting}, "nothing to build — #10 is waiting on a dependency\n" +
+			"nothing to build — #20 is blocked\nnothing to build — #30 is in review"},
+		{"in progress", []state.Issue{open(7, state.StatusInProgress)}, "nothing to build — #7 is in progress"},
+		{"unlabeled", []state.Issue{{Number: 8, State: "OPEN"}}, "nothing to build — #8 is not marked ready"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ready, err := state.ReadyUnits(tt.issues)
+			if err != nil || len(ready) != 0 {
+				t.Fatalf("expected no ready units, got %v, %v", ready, err)
+			}
+			if got := nothingReady(tt.issues); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 // promptRunner stands in for herdr with the behaviour this fix exists for:
 // `agent prompt --wait` returns while the agent is still working. The agent's

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,19 +45,23 @@ func newBuildCmd() *cobra.Command {
 			store := state.NewStore(repo)
 
 			// --explain is a dry run and must not write labels. Skipping
-			// reconcile leaves its answer unchanged: ListReady already counts
+			// reconcile leaves its answer unchanged: ReadyUnits already counts
 			// a closed dependency as satisfied, whatever its label says.
 			if !explain {
 				if err := reconcile(ctx, store, out); err != nil {
 					return err
 				}
 			}
-			ready, err := store.ListReady(ctx)
+			issues, err := store.ListUnits(ctx)
+			if err != nil {
+				return err
+			}
+			ready, err := state.ReadyUnits(issues)
 			if err != nil {
 				return err
 			}
 			if len(ready) == 0 {
-				fmt.Fprintln(out, dimStyle.Render("nothing is ready — every open unit is waiting on a dependency"))
+				fmt.Fprintln(out, dimStyle.Render(nothingReady(issues)))
 				return nil
 			}
 
@@ -193,6 +198,46 @@ func newBuildCmd() *cobra.Command {
 		"stop after this many unattended merges in one run")
 
 	return cmd
+}
+
+// nothingReady uses the same issues ReadyUnits just evaluated. When none can
+// run, an open agent:ready unit must have an unmet dependency.
+func nothingReady(issues []state.Issue) string {
+	var open []state.Issue
+	waiting := 0
+	for _, issue := range issues {
+		if issue.Closed() {
+			continue
+		}
+		open = append(open, issue)
+		if issue.Status() == state.StatusReady {
+			waiting++
+		}
+	}
+	if len(open) == 0 {
+		return "nothing to build — every unit is closed"
+	}
+	if waiting == len(open) {
+		return "nothing is ready — every open unit is waiting on a dependency"
+	}
+
+	sort.Slice(open, func(i, j int) bool { return open[i].Number < open[j].Number })
+	var lines []string
+	for _, issue := range open {
+		reason := "is not marked ready"
+		switch issue.Status() {
+		case state.StatusReady:
+			reason = "is waiting on a dependency"
+		case state.StatusReview:
+			reason = "is in review"
+		case state.StatusBlocked:
+			reason = "is blocked"
+		case state.StatusInProgress:
+			reason = "is in progress"
+		}
+		lines = append(lines, fmt.Sprintf("nothing to build — #%d %s", issue.Number, reason))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func explainReady(out interface{ Write([]byte) (int, error) }, ready []state.Ready, target state.Ready, override state.Autonomy, protected []string) error {
