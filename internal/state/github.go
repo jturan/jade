@@ -132,7 +132,11 @@ func (s *Store) ListReady(ctx context.Context) ([]Ready, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ReadyUnits(issues)
+}
 
+// ReadyUnits evaluates readiness from a single snapshot of open and closed units.
+func ReadyUnits(issues []Issue) ([]Ready, error) {
 	closed := make(map[int]bool, len(issues))
 	for _, i := range issues {
 		closed[i.Number] = i.Closed()
